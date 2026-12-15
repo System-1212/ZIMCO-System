@@ -118,7 +118,15 @@ td.n,th.n{text-align:right;white-space:nowrap}
       <th style="width:110px">Basis</th><th class="n" style="width:120px">Unit price $</th><th class="n" style="width:110px">Line total $</th><th style="width:36px"></th>
     </tr></thead><tbody id="po_lines"></tbody></table></div>
     <div class="row" style="margin-top:8px"><button class="btn alt sm" onclick="PO.addLine()">+ Add line</button></div>
-    <div class="totals"><div class="g"><span>Total (USD)</span><span id="po_total">0.00</span></div></div>
+    <div class="row" style="margin-top:12px;gap:22px;justify-content:flex-end">
+      <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:14px;color:var(--ink);cursor:pointer"><input type="checkbox" id="po_freightOn" onchange="PO.calc()" style="width:auto"> Add 7% freight surcharge</label>
+      <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:14px;color:var(--ink);cursor:pointer"><input type="checkbox" id="po_vatOn" onchange="PO.calc()" style="width:auto"> Add 5% VAT</label>
+    </div>
+    <div class="totals">
+      <div><span>Subtotal</span><span id="po_sub">0.00</span></div>
+      <div id="po_frRow" class="hide"><span>Freight surcharge (7%)</span><span id="po_frv">0.00</span></div>
+      <div id="po_vatRow" class="hide"><span>VAT (5%)</span><span id="po_vatv">0.00</span></div>
+      <div class="g"><span>Total (USD)</span><span id="po_total">0.00</span></div></div>
     <div class="row" style="margin-top:14px">
       <button class="btn" onclick="PO.save()">Save PO</button>
       <button class="btn alt" onclick="PO.pdf()">Download PDF</button>
@@ -538,17 +546,28 @@ const PO = {
     article:tr.querySelector('.art').value.trim(), description:tr.querySelector('.desc').value.trim(),
     qty:tr.querySelector('.qty').value, basis:tr.querySelector('.basis').value, price:tr.querySelector('.price').value
   })).filter(l=>l.article||l.description||l.qty||l.price); },
+  FREIGHT_PCT:7, VAT_PCT:5,
+  /* freight = 7% of subtotal; VAT = 5% of (subtotal + freight) */
+  charges(sub,freightOn,vatOn){ const freight=freightOn?r2(sub*this.FREIGHT_PCT/100):0; const vat=vatOn?r2((sub+freight)*this.VAT_PCT/100):0;
+    return {subtotal:sub,freight,vat,total:sub+freight+vat}; },
   calc(){ let t=0; $('po_lines').querySelectorAll('tr').forEach(tr=>{ const v=num(tr.querySelector('.qty').value)*num(tr.querySelector('.price').value); t+=v; tr.querySelector('.tot').textContent=fmtUSD(v); });
-    $('po_total').textContent=fmtUSD(t); return t; },
-  collect(){ const lines=this.lines(); return { no:$('po_no').value.trim(), date:$('po_date').value, pickup:$('po_pickup').value, basis:$('po_basis').value,
+    const fOn=$('po_freightOn').checked, vOn=$('po_vatOn').checked, c=this.charges(t,fOn,vOn);
+    $('po_sub').textContent=fmtUSD(c.subtotal); $('po_frv').textContent=fmtUSD(c.freight); $('po_vatv').textContent=fmtUSD(c.vat);
+    $('po_frRow').classList.toggle('hide',!fOn); $('po_vatRow').classList.toggle('hide',!vOn);
+    $('po_total').textContent=fmtUSD(c.total); return c.total; },
+  collect(){ const lines=this.lines(), sub=lines.reduce((s,l)=>s+num(l.qty)*num(l.price),0);
+    const freightOn=$('po_freightOn').checked, vatOn=$('po_vatOn').checked, c=this.charges(sub,freightOn,vatOn);
+    return { no:$('po_no').value.trim(), date:$('po_date').value, pickup:$('po_pickup').value, basis:$('po_basis').value,
     vendor:$('po_vendor').value.trim(), vaddr:$('po_vaddr').value, ship:$('po_ship').value.trim(), saddr:$('po_saddr').value,
-    dterm:$('po_dterm').value, pterm:$('po_pterm').value, lines, total:lines.reduce((s,l)=>s+num(l.qty)*num(l.price),0), currency:'USD', updatedAt:new Date().toISOString() }; },
+    dterm:$('po_dterm').value, pterm:$('po_pterm').value, lines, freightOn, vatOn, subtotal:c.subtotal, freight:c.freight, vat:c.vat, total:c.total, currency:'USD', updatedAt:new Date().toISOString() }; },
   reset(){ this.id=null; $('poTitle').textContent='New Purchase Order (USD)';
     $('po_no').value=nextNo(POS,'no',''); $('po_date').value=today(); $('po_pickup').value=''; $('po_vendor').value=S.vendor||''; $('po_vaddr').value=S.vaddr||'';
     $('po_ship').value=S.ship; $('po_saddr').value=S.saddr; $('po_dterm').value=S.dterm; $('po_pterm').value=S.pterm;
+    $('po_freightOn').checked=false; $('po_vatOn').checked=false;
     $('po_lines').innerHTML=''; for(let i=0;i<3;i++) this.addLine(); this.dirty=false; },
   load(id){ const p=POS.find(x=>x.id===id); if(!p) return; this.id=id; $('poTitle').textContent='Editing P.O. # '+(p.no||'(no number)');
     ['no','date','pickup','vendor','vaddr','ship','saddr','dterm','pterm','basis'].forEach(k=>$('po_'+k).value=p[k]||($('po_'+k).tagName==='SELECT'?'spa':''));
+    $('po_freightOn').checked=!!p.freightOn; $('po_vatOn').checked=!!p.vatOn;
     $('po_lines').innerHTML=(p.lines||[]).map(l=>this.lineHTML(l)).join(''); if(!(p.lines||[]).length) this.addLine(); this.calc(); window.scrollTo({top:0,behavior:'smooth'}); },
   async save(){ try{ this.id=await DB.save('purchaseOrders',this.id,this.collect()); toast(`P.O. ${$('po_no').value||''} saved to database`,'ok'); await this.loadList(); $('poTitle').textContent='Editing P.O. # '+($('po_no').value||'(no number)'); }catch(e){ toast(fbError(e),'err'); } },
   async del(id){ const p=POS.find(x=>x.id===id); if(!confirm(`Delete P.O. ${p&&p.no||''}?`)) return; try{ await DB.remove('purchaseOrders',id); if(this.id===id) this.reset(); await this.loadList(); toast('P.O. deleted from database','ok'); }catch(e){ toast(fbError(e),'err'); } },
@@ -574,12 +593,19 @@ const PO = {
       columnStyles:{0:{cellWidth:80,fontStyle:'bold'},1:{cellWidth:'auto'},2:{cellWidth:180}},
       didParseCell:h=>{ h.cell.styles.fillColor = h.row.index%2?B3:B2; }});
     const body=(p.lines||[]).map(l=>[l.qty||'',l.article||'',l.description||'',l.price!==''&&l.price!=null?fmtUnit(l.price):'',(l.qty||l.price)?fmtUSD(num(l.qty)*num(l.price)):'']);
+    const sub=(p.lines||[]).reduce((s,l)=>s+num(l.qty)*num(l.price),0), c=PO.charges(sub,!!p.freightOn,!!p.vatOn);
+    const foot=[];
+    if(p.freightOn||p.vatOn){ foot.push(['','','','Subtotal',fmtUSD(c.subtotal)]);
+      if(p.freightOn) foot.push(['','','',`Freight Surcharge (${PO.FREIGHT_PCT}%)`,fmtUSD(c.freight)]);
+      if(p.vatOn) foot.push(['','','',`VAT (${PO.VAT_PCT}%)`,fmtUSD(c.vat)]); }
+    foot.push(['','','','Total',fmtUSD(c.total)]);
     doc.autoTable({startY:doc.lastAutoTable.finalY+14,margin:{left:M,right:M},head:[['Qty','Order #','Description','Unit Price/$','Line Total/$']],body,
-      foot:[['','','','Total',fmtUSD(p.total)]],theme:'grid',
+      foot,theme:'grid',showFoot:'lastPage',
       headStyles:{fillColor:[150,150,150],textColor:255,fontSize:9},footStyles:{fillColor:255,textColor:0,fontStyle:'bold',fontSize:11},
       styles:{fontSize:9,lineColor:[0,0,0],lineWidth:.5},
       columnStyles:{0:{cellWidth:40,halign:'center'},1:{cellWidth:80},3:{cellWidth:80,halign:'right'},4:{cellWidth:85,halign:'right'}},
-      didParseCell:h=>{ if(h.section==='foot'&&h.column.index>=3) h.cell.styles.halign='right'; if(h.section==='head'&&h.column.index>=3) h.cell.styles.halign='right'; }});
+      didParseCell:h=>{ if(h.section==='foot'&&h.column.index>=3) h.cell.styles.halign='right'; if(h.section==='head'&&h.column.index>=3) h.cell.styles.halign='right';
+        if(h.section==='foot'&&h.row.index<foot.length-1){ h.cell.styles.fontStyle='normal'; h.cell.styles.fontSize=9; } }});
     let y=doc.lastAutoTable.finalY+22; doc.setFontSize(9); doc.setFont('helvetica','bold');
     if(p.dterm){ doc.text('Delivery Term: ',M,y); doc.setFont('helvetica','normal'); doc.text(p.dterm,M+70,y); y+=13; doc.setFont('helvetica','bold'); }
     if(p.pterm){ doc.text('Payment Term: ',M,y); doc.setFont('helvetica','normal'); doc.text(p.pterm,M+70,y); }
