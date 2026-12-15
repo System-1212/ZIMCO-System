@@ -77,6 +77,8 @@ td.n,th.n{text-align:right;white-space:nowrap}
 #ac .acn{padding:8px 10px;color:var(--mute)}
 #ac mark{background:#fff1a8;padding:0}
 .scroll{overflow-x:auto}
+@keyframes flashRow{from{background:#fff1a8}to{background:transparent}}
+tr.flash td{animation:flashRow 1.6s ease-out}
 </style>
 </head>
 <body>
@@ -542,6 +544,25 @@ const PO = {
     tr.querySelector('.desc').value=it.description||''; const v=tr.querySelector('.basis').value==='list'?it.list:it.spa; tr.querySelector('.price').value=v==null?'':v;
     if(v==null) toast(`No ${tr.querySelector('.basis').value==='list'?'list':'SPA'} price for ${it.article} — enter it manually`,'err'); },
   applyBasis(){ $('po_lines').querySelectorAll('tr').forEach(tr=>{ tr.querySelector('.basis').value=$('po_basis').value; this.fill(tr); }); this.calc(); },
+  /* same article twice → add the quantity to the first line and remove the repeat */
+  artKey(tr){ return tr.querySelector('.art').value.trim().toLowerCase(); },
+  mergeRow(tr, quiet){
+    if(!tr || !tr.isConnected) return false; const key=this.artKey(tr); if(!key) return false;
+    const rows=[...$('po_lines').querySelectorAll('tr')]; const first=rows.find(r=>r!==tr && this.artKey(r)===key);
+    if(!first) return false;
+    const keep = rows.indexOf(first)<rows.indexOf(tr) ? first : tr, drop = keep===first ? tr : first;
+    const dq=drop.querySelector('.qty').value;
+    if(dq==='' && !quiet){ return false; }      // wait until the quantity is typed
+    const kq=keep.querySelector('.qty'); kq.value = String(+(num(kq.value)+num(dq)).toFixed(4));
+    drop.remove(); this.dirty=true;
+    keep.classList.remove('flash'); void keep.offsetWidth; keep.classList.add('flash');
+    if(!quiet) toast(`${keep.querySelector('.art').value.trim()} was already on line ${[...$('po_lines').children].indexOf(keep)+1} — quantity added there (now ${kq.value})`,'ok',4000);
+    if(!$('po_lines').children.length) this.addLine();
+    this.calc(); return true;
+  },
+  mergeAll(){ let merged=0, again=true;
+    while(again){ again=false; for(const tr of $('po_lines').querySelectorAll('tr')){ if(this.mergeRow(tr,true)){ merged++; again=true; break; } } }
+    if(merged) toast(`${merged} repeated item${merged>1?'s were':' was'} combined into one line`,'ok'); },
   lines(){ return [...$('po_lines').querySelectorAll('tr')].map(tr=>({
     article:tr.querySelector('.art').value.trim(), description:tr.querySelector('.desc').value.trim(),
     qty:tr.querySelector('.qty').value, basis:tr.querySelector('.basis').value, price:tr.querySelector('.price').value
@@ -569,7 +590,7 @@ const PO = {
     ['no','date','pickup','vendor','vaddr','ship','saddr','dterm','pterm','basis'].forEach(k=>$('po_'+k).value=p[k]||($('po_'+k).tagName==='SELECT'?'spa':''));
     $('po_freightOn').checked=!!p.freightOn; $('po_vatOn').checked=!!p.vatOn;
     $('po_lines').innerHTML=(p.lines||[]).map(l=>this.lineHTML(l)).join(''); if(!(p.lines||[]).length) this.addLine(); this.calc(); window.scrollTo({top:0,behavior:'smooth'}); },
-  async save(){ try{ this.id=await DB.save('purchaseOrders',this.id,this.collect()); toast(`P.O. ${$('po_no').value||''} saved to database`,'ok'); await this.loadList(); $('poTitle').textContent='Editing P.O. # '+($('po_no').value||'(no number)'); }catch(e){ toast(fbError(e),'err'); } },
+  async save(){ this.mergeAll(); try{ this.id=await DB.save('purchaseOrders',this.id,this.collect()); toast(`P.O. ${$('po_no').value||''} saved to database`,'ok'); await this.loadList(); $('poTitle').textContent='Editing P.O. # '+($('po_no').value||'(no number)'); }catch(e){ toast(fbError(e),'err'); } },
   async del(id){ const p=POS.find(x=>x.id===id); if(!confirm(`Delete P.O. ${p&&p.no||''}?`)) return; try{ await DB.remove('purchaseOrders',id); if(this.id===id) this.reset(); await this.loadList(); toast('P.O. deleted from database','ok'); }catch(e){ toast(fbError(e),'err'); } },
   async loadList(){ if(this.watching) return; try{ this.setList(await DB.list('purchaseOrders')); }catch(e){ toast(fbError(e),'err'); } },
   setList(list){ POS=list; POS.sort((a,b)=>(b.date||'').localeCompare(a.date||'')||(b.updatedAt||'').localeCompare(a.updatedAt||'')); this.renderList();
@@ -580,6 +601,7 @@ const PO = {
       <td class="n"><button class="btn sm" data-v="${esc(p.id)}">View</button> <button class="btn alt sm" data-e="${esc(p.id)}">Edit</button> <button class="btn alt sm" data-p="${esc(p.id)}">PDF</button> <button class="btn red sm" data-d="${esc(p.id)}">Delete</button></td></tr>`).join('')
       || '<tr><td colspan="5" class="muted">No purchase orders saved yet.</td></tr>'; },
   pdf(data,view){
+    if(!data) this.mergeAll();
     const p=data||this.collect(); const {jsPDF}=window.jspdf; const doc=new jsPDF({unit:'pt',format:'a4'});
     const W=doc.internal.pageSize.getWidth(), M=36, BLUE=[79,129,189], B2=[184,204,228], B3=[220,230,241];
     doc.setFillColor(...BLUE); doc.rect(M,M,W-2*M,34,'F'); addLogo(doc,M+6,M+5,24);
@@ -613,7 +635,8 @@ const PO = {
   }
 };
 $('po_lines').addEventListener('input',e=>{ PO.calc(); });
-$('po_lines').addEventListener('change',e=>{ const tr=e.target.closest('tr'); if(e.target.matches('.art,.basis')){ PO.fill(tr); } PO.calc(); });
+$('po_lines').addEventListener('change',e=>{ const tr=e.target.closest('tr'); if(e.target.matches('.art,.basis')){ PO.fill(tr); }
+  if(e.target.matches('.art,.qty')) PO.mergeRow(tr); PO.calc(); });
 $('po_lines').addEventListener('click',e=>{ if(e.target.matches('.del')){ e.target.closest('tr').remove(); PO.calc(); } });
 $('po_list').onclick=e=>{ const d=e.target.dataset; if(d.v){ const x=POS.find(z=>z.id===d.v); showDoc('P.O. # '+(x.no||''),PO.pdf(x,true),()=>PO.load(d.v)); } if(d.e) PO.load(d.e); if(d.d) PO.del(d.d); if(d.p) PO.pdf(POS.find(x=>x.id===d.p)); };
 
